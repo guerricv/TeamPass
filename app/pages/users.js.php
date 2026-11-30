@@ -412,8 +412,8 @@ if ($checkUserAccess->checkSession() === false || $checkUserAccess->userAccessPa
 
 
 
-    // Prepare iCheck format for checkboxes
-    $('input[type="checkbox"]').iCheck({
+    // The OAuth2 filters are Bootstrap switches and use the native change event.
+    $('input[type="checkbox"]').not('#oauth2-users-filters input').iCheck({
         checkboxClass: 'icheckbox_flat-blue',
         radioClass: 'iradio_flat-blue'
     });
@@ -2066,9 +2066,12 @@ if ($checkUserAccess->checkSession() === false || $checkUserAccess->userAccessPa
             // --- END
             //
         } else if ($(this).data('action') === 'oauth2-sync') {
-            // Let the administrator choose the scope before querying the directory.
             $('.extra-form, .form').addClass('hidden');
+            $('#oauth2-new-role').addClass('hidden');
+            $('#oauth2-users-search-wrapper, #oauth2-users-filters, #oauth2-users-table').removeClass('hidden');
             $('#row-oauth2').removeClass('hidden');
+
+            refreshListUsersOAuth2();
 
             //
             // --- END

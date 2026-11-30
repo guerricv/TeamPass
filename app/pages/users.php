@@ -432,7 +432,7 @@ $emailNotConfigured = $canAccessInactiveAndDeletedUsers === true
                             </div>
                         </div>
                         <button type="button" class="btn btn-secondary btn-sm tp-action mr-2 mb-2" data-action="oauth2-existing-users">
-                            <i class="fa-solid fa-sync-alt mr-2"></i><?php echo $lang->get('list_users'); ?>
+                            <i class="fa-solid fa-sync-alt mr-2"></i><?php echo $lang->get('refresh'); ?>
                         </button>
                         <button type="button" class="btn btn-secondary btn-sm tp-action mr-2 mb-2" data-action="oauth2-add-role">
                             <i class="fa-solid fa-graduation-cap mr-2"></i><?php echo $lang->get('add_role_tip'); ?>
@@ -441,16 +441,16 @@ $emailNotConfigured = $canAccessInactiveAndDeletedUsers === true
                     <?php if ($canUseOauth2Sync && OAuth2Controller::isEntraEndpoint((string) ($SETTINGS['oauth2_client_endpoint'] ?? ''))) { ?>
                         <div id="oauth2-users-filters">
                             <div class="d-flex flex-wrap pb-1">
-                                <div class="custom-control custom-checkbox mr-3 mb-2">
-                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-hide-disabled" autocomplete="off" aria-controls="oauth2-users-table" checked>
+                                <div class="custom-control custom-switch mr-3 mb-2">
+                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-hide-disabled" role="switch" autocomplete="off" aria-controls="oauth2-users-table" checked>
                                     <label class="custom-control-label" for="oauth2-users-hide-disabled"><?php echo htmlspecialchars($lang->get('oauth2_sync_hide_disabled'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></label>
                                 </div>
-                                <div class="custom-control custom-checkbox mr-3 mb-2">
-                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-hide-guests" autocomplete="off" aria-controls="oauth2-users-table" checked>
+                                <div class="custom-control custom-switch mr-3 mb-2">
+                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-hide-guests" role="switch" autocomplete="off" aria-controls="oauth2-users-table" checked>
                                     <label class="custom-control-label" for="oauth2-users-hide-guests"><?php echo htmlspecialchars($lang->get('oauth2_sync_hide_guests'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></label>
                                 </div>
-                                <div class="custom-control custom-checkbox mr-3 mb-2">
-                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-allowed-groups" autocomplete="off" aria-controls="oauth2-users-table">
+                                <div class="custom-control custom-switch mr-3 mb-2">
+                                    <input type="checkbox" class="custom-control-input" id="oauth2-users-allowed-groups" role="switch" autocomplete="off" aria-controls="oauth2-users-table">
                                     <label class="custom-control-label" for="oauth2-users-allowed-groups"><?php echo htmlspecialchars($lang->get('oauth2_sync_allowed_groups_only'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); ?></label>
                                 </div>
                             </div>
