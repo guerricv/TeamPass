@@ -129,6 +129,9 @@ try {
         'DB_CONNECT_OPTIONS' => [], 'SECUREFILE' => basename($keyPath)];
     $config = "<?php\n";
     foreach ($settings as $name => $value) {
+        if (!defined($name)) {
+            define($name, $value);
+        }
         $config .= 'define(' . var_export($name, true) . ', ' . var_export($value, true) . ");\n";
     }
     file_put_contents($settingsFile, $config);
@@ -203,8 +206,12 @@ try {
         "SELECT valeur FROM {$misc} WHERE intitule = 'maintenance_mode' AND type = 'admin'"
     ) === '0', 'Preparation ignored the maintenance opt-out');
     DB::delete($misc, UpgradeWizardCheckpoint::ROW);
+    $previousSiteUrl = 'https://old.example.test/path\\with"quotes"';
+    $setting('cpassman_url', $previousSiteUrl);
     $prepare = $send('upgrade_ajax.php', $preparation);
     wizardTest(($prepare['checkpoint']['phase'] ?? null) === 'manifest' && $saved()['maintenance'] === '0', 'Preparation failed to save its checkpoint');
+    wizardTest($prepare['info'] === 'Site URL updated from ' . $previousSiteUrl . ' to ' . $preparation['fullurl'],
+        'The site URL message escaped quotes or backslashes twice');
     $originalPlan = $saved();
     $store(array_replace($originalPlan, ['session' => str_repeat('1', 64), 'pending' => true, 'attempts' => 1]));
     $legacyReview = $send('upgrade_scripts_manager.php');
@@ -219,7 +226,7 @@ try {
 
     $initial = $send('upgrade_scripts_manager.php');
     $connection = new mysqli('127.0.0.1', 'root', $dbPassword, $database, $port);
-    $lock = new UpgradeWizardCheckpoint($connection, require $root . '/public/install/upgrade_manifest.php');
+    $lock = new UpgradeWizardCheckpoint($connection);
     wizardTest($lock->acquire(), 'Could not acquire the fixture advisory lock');
     $lock->requireLock();
     wizardTest($send('upgrade_scripts_manager.php')['state'] === 'busy', 'Status did not detect a running upgrade');
@@ -378,7 +385,20 @@ PHP);
         }
         $finalize = $send('upgrade_scripts_manager.php');
     }
-    $send('upgrade_ajax.php', ['type' => 'step5', 'revision' => $finalize['revision'], 'url_path' => 'https://wizard.example.test']);
+    $finalizeRequest = ['type' => 'step5', 'revision' => $finalize['revision'], 'url_path' => 'https://wizard.example.test'];
+    $readyToFinalize = $saved();
+    $db->query("CREATE TRIGGER wizard_change_final_version BEFORE UPDATE ON `{$misc}` FOR EACH ROW
+        BEGIN IF OLD.intitule = 'teampass_version_full' THEN SET NEW.valeur = '0.0.0'; END IF; END");
+    try {
+        $verificationFailure = $send('upgrade_ajax.php', $finalizeRequest, 500);
+        wizardTest(($verificationFailure['error'] ?? '') === 'Could not confirm the upgrade checkpoint.'
+            && str_contains($server->getErrorOutput(), 'RuntimeException: Database version does not match the upgrade target'),
+            'The finalization error lost its exception message or exposed it in the HTTP response');
+    } finally {
+        $db->query('DROP TRIGGER wizard_change_final_version');
+        $store($readyToFinalize);
+    }
+    $send('upgrade_ajax.php', $finalizeRequest);
     if (PHP_OS_FAMILY !== 'Windows') {
         clearstatcache(true, $csrfConfig);
         wizardTest(str_contains((string) file_get_contents($csrfConfig), 'https://wizard.example.test/assets/lib/csrfp/csrfprotector.js'), 'The read-only CSRF configuration was not replaced');
@@ -423,8 +443,90 @@ PHP);
     $resetCompleted = $send('upgrade_ajax.php', $preparation)['checkpoint'];
     wizardTest($resetCompleted['phase'] === 'manifest' && $resetCompleted['index'] === 0 && $saved()['maintenance'] === '1',
         'Restart after completion did not use the current maintenance setting');
+
+    $store($completed);
+    $lockName = UpgradeWizardCheckpoint::lockName();
+    $owner = static function () use ($db, $lockName): ?int {
+        $value = $db->execute_query('SELECT IS_USED_LOCK(?)', [$lockName])->fetch_row()[0];
+
+        return $value === null ? null : (int) $value;
+    };
+    $cliConnection = new mysqli(DB_HOST, DB_USER, $dbPassword, DB_NAME, DB_PORT);
+    $cliConnection->query('SET SESSION wait_timeout = 2');
+    $cliConnectionId = $cliConnection->thread_id;
+    $cliLock = new UpgradeWizardCheckpoint($cliConnection);
+    wizardTest($cliLock->acquireForCli(), 'Could not acquire the CLI lock with a short timeout');
+    wizardTest((int) $cliConnection->query('SELECT @@SESSION.wait_timeout')->fetch_row()[0] >= 86400,
+        'The CLI did not extend the lock connection idle timeout');
+    sleep(4);
+    $cliLock->requireLock();
+    wizardTest($owner() === $cliConnectionId, 'The CLI lock connection did not survive the original timeout');
+
+    // Let the server expire the connection once more, as a proxy could during a long subprocess.
+    $cliConnection->query('SET SESSION wait_timeout = 2');
+    sleep(4);
+    wizardTest($owner() === null, 'The fixture connection did not expire');
+    $cliLock->requireLock();
+    $recovered = $owner();
+    wizardTest($recovered !== null && $recovered !== $cliConnectionId, 'The CLI did not safely take the lock again');
+    unset($cliLock);
+
+    foreach ([
+        ['state' => array_replace($completed, ['phase' => 'manifest']), 'message' => 'web upgrade is unfinished'],
+        ['state' => array_replace($completed, ['revision' => bin2hex(random_bytes(16))]), 'message' => 'web upgrade checkpoint changed'],
+    ] as $case) {
+        $cliLock = UpgradeWizardCheckpoint::connect();
+        wizardTest($cliLock->acquireForCli(), 'Could not acquire the CLI lock for the checkpoint replay test');
+        $db->query('KILL CONNECTION ' . (int) $owner());
+        $store($case['state']);
+        $failure = '';
+        try {
+            $cliLock->requireLock();
+        } catch (RuntimeException $error) {
+            $failure = $error->getMessage();
+        }
+        wizardTest(str_contains($failure, $case['message']) && $owner() === null, 'CLI recovery ignored changes to the web checkpoint');
+        $store($completed);
+    }
+
+    $cliLock = UpgradeWizardCheckpoint::connect();
+    wizardTest($cliLock->acquireForCli(), 'Could not acquire the CLI lock before the competing request test');
+    $db->query('KILL CONNECTION ' . (int) $owner());
+    wizardTest((int) $db->execute_query('SELECT GET_LOCK(?, 5)', [$lockName])->fetch_row()[0] === 1,
+        'The competing request could not claim the lock');
+    try {
+        $failure = '';
+        try {
+            $cliLock->requireLock();
+        } catch (RuntimeException $error) {
+            $failure = $error->getMessage();
+        }
+        wizardTest(str_contains($failure, 'Another upgrade request is running.') && $owner() === $db->thread_id,
+            'CLI recovery ignored a competing upgrade request');
+    } finally {
+        $db->execute_query('SELECT RELEASE_LOCK(?)', [$lockName]);
+    }
+    $retryFailure = '';
+    try {
+        $cliLock->requireLock();
+    } catch (RuntimeException $error) {
+        $retryFailure = $error->getMessage();
+    }
+    wizardTest($retryFailure === $failure && $owner() === null, 'A failed recovery let the CLI enter automatic rollback');
+
+    $installer = $root . '/public/install';
+    $removedInstaller = $root . '/public/install-wizard-fixture';
+    wizardTest(!file_exists($removedInstaller) && rename($installer, $removedInstaller), 'Could not stage installer removal in the fixture');
+    try {
+        $revert = new Process([PHP_BINARY, 'app/scripts/upgrade-cli.php', 'revert', '20000101T000000-00000000', '--yes'], $root);
+        wizardTest($revert->run() === 2 && str_contains($revert->getOutput() . $revert->getErrorOutput(), 'Unknown run 20000101T000000-00000000'),
+            'CLI revert could not reach its journal after the installer was removed');
+    } finally {
+        wizardTest(rename($removedInstaller, $installer), 'Could not restore the fixture installer directory');
+    }
+
     $passed = true;
-    echo "Wizard status, concurrent sessions, restart, verified replay and finalization passed.\n";
+    echo "Wizard status, concurrent sessions, restart, verified replay, finalization and CLI lock recovery passed.\n";
 } finally {
     if (is_file($signal)) {
         unlink($signal);
