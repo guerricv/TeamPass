@@ -19,6 +19,10 @@ const preview = items.slice(start, end)
   .replace(/<\?php echo \$lang->get\('([a-z_]+)'\); \?>/g, '$1')
   .replace(/<\?php echo json_encode\(\$lang->get\('close'\), [^\n]+?\?>/g, '"Close"')
 const encoder = functions.match(/const HTML_ESCAPES = \{[\s\S]*?function htmlEncode\(str\)\{[\s\S]*?\n\}/)[0]
+const decodeStart = items.indexOf('function decodeItemAttachmentFilename(')
+const decodeEnd = items.indexOf('/**', decodeStart)
+assert.ok(decodeStart >= 0 && decodeEnd > decodeStart)
+const filenameDecoder = items.slice(decodeStart, decodeEnd)
 
 function clickPreview(response, fileLabel) {
   const modalCalls = []
@@ -58,9 +62,12 @@ function clickPreview(response, fileLabel) {
     callback(response)
   }
 
-  vm.runInNewContext(encoder + '\n' + preview, {
+  vm.runInNewContext(encoder + '\n' + filenameDecoder + '\n' + preview, {
     $,
     document,
+    atob,
+    TextDecoder,
+    Uint8Array,
     debugJavascript: false,
     prepareExchangedData: (data) => data,
     showModalDialogBox: (...args) => modalCalls.push(args),
@@ -100,4 +107,17 @@ test('a preview without a card label uses the filename from the response', () =>
   })
   assert.equal(modalCalls[0][1], 'legacy.png')
   assert.equal(image.alt, 'legacy.png')
+})
+
+test('a preview decodes its UTF-8 response label when the card has no label', () => {
+  const filename = 'Été R&D &eacute; <plan>.png'
+  const { modalCalls, image } = clickPreview({
+    error: false,
+    filename_b64: Buffer.from(filename).toString('base64'),
+    file_type: 'image/png',
+    file_content: 'aW1hZ2U='
+  })
+
+  assert.equal(modalCalls[0][1], 'Été R&amp;D &amp;eacute; &lt;plan&gt;.png')
+  assert.equal(image.alt, filename)
 })

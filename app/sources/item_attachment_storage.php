@@ -10,6 +10,8 @@ declare(strict_types=1);
 use TeampassClasses\CryptoManager\CryptoManager;
 use Symfony\Component\HttpFoundation\HeaderUtils;
 
+require_once __DIR__ . '/attachment_filenames.php';
+
 const ITEM_ATTACHMENT_WEB_STAGING_DIR = '.web-item-attachments';
 
 /** Storage or decryption could not produce a readable attachment. */
@@ -151,32 +153,12 @@ function itemAttachmentOpen(array $file, array $keys, array $settings)
 /** Decode the historical display name without treating a slash in base64 as a path separator. */
 function itemAttachmentDisplayName(string $storedName, string $extension): string
 {
-    if (str_starts_with($storedName, 'b64-name:')) {
-        $name = base64_decode(substr($storedName, strlen('b64-name:')), true);
-        return is_string($name) && !in_array(trim($name), ['', '.', '..'], true)
-            && preg_match('//u', $name) === 1 && preg_match('/[\x00-\x1f\x7f]/', $name) === 0
-            && strpbrk($name, "/\\") === false ? $name : 'attachment';
+    $name = attachmentDecodeFilename($storedName, $extension);
+    if (str_starts_with($storedName, 'b64-name:') || str_starts_with($storedName, ATTACHMENT_UTF8_NAME_PREFIX)) {
+        return $name;
     }
 
-    $suffix = $extension === '' ? '' : '.' . $extension;
-    $stem = $suffix !== '' && str_ends_with($storedName, $suffix)
-        ? substr($storedName, 0, -strlen($suffix))
-        : $storedName;
-    if (str_starts_with($stem, 'b64:')) {
-        $decoded = base64_decode(substr($stem, 4), true);
-        $stem = $decoded === false ? 'attachment' : $decoded;
-    } elseif (isBase64($stem)) {
-        $decoded = base64_decode($stem, true);
-        if (is_string($decoded) && preg_match('//u', $decoded) === 1) {
-            $stem = $decoded;
-        }
-    }
-    $name = str_replace('\\', '/', $stem . $suffix);
-    $separator = strrpos($name, '/');
-    if ($separator !== false) {
-        $name = substr($name, $separator + 1);
-    }
-    $name = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $name));
+    $name = trim(attachmentBasename($name));
     return $name === '' || $name === '.' || $name === '..' || preg_match('//u', $name) !== 1 ? 'attachment' : $name;
 }
 
