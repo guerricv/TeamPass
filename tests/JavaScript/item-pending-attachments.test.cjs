@@ -100,15 +100,17 @@ test('A failed removal leaves the file visible and can be retried', async () => 
   assert.equal(form.state.userDidAChange, true)
 })
 
-test('Refreshing confirmed attachments preserves pending uploads in the edit form', () => {
+test('Refreshing attachments preserves pending uploads and queued removals in the edit form', () => {
   const renderStart = source.indexOf('function renderItemAttachmentCards(')
   const renderEnd = source.indexOf('    /*', renderStart)
   assert.ok(renderStart !== -1 && renderEnd > renderStart)
 
   const pending = { id: 101, pending: true }
   let cards = [{ id: 201, pending: false }, pending]
+  const removals = []
   const state = vm.createContext({
     $: selector => {
+      if (typeof selector === 'object') return { data: () => selector.id }
       if (selector === '#form-item-attachments') {
         return {
           children(filter) {
@@ -117,6 +119,10 @@ test('Refreshing confirmed attachments preserves pending uploads in the edit for
           },
           prepend(html) {
             if (html !== '') cards.unshift({ id: Number(html), pending: false })
+          },
+          find(selector) {
+            assert.equal(selector, '.delete-file')
+            return { each(callback) { cards.filter(card => !card.pending).forEach(card => callback.call(card)) } }
           }
         }
       }
@@ -131,13 +137,65 @@ test('Refreshing confirmed attachments preserves pending uploads in the edit for
     },
     store: { get: () => ({ id: 42 }) },
     secureSendItemFiles: {},
-    itemAttachmentCardHtml: file => String(file.id)
+    itemAttachmentCardHtml: file => String(file.id),
+    attachmentsMarkedForRemoval: new Set([202]),
+    renderItemAttachmentRemoval: (button, marked) => removals.push([button.data('file-id'), marked])
   })
   vm.runInContext(source.slice(renderStart, renderEnd), state)
 
   state.renderItemAttachmentCards(42, [{ id: 202 }])
   assert.deepEqual(cards, [{ id: 202, pending: false }, pending])
+  assert.deepEqual(removals, [[202, true]])
   state.renderItemAttachmentCards(42, [])
   assert.deepEqual(cards, [pending])
   assert.equal(cards[0], pending)
+})
+
+test('A confirmed file removal is an unsaved change and can be undone without a request', () => {
+  const changesStart = source.indexOf('function itemFormHasUnsavedChanges()')
+  const changesEnd = source.indexOf('/**', changesStart)
+  const handlerStart = source.indexOf('// Keep confirmed-file removals in the editor until the item is saved.')
+  const handlerEnd = source.indexOf('// Password line of a passkey item', handlerStart)
+  assert.ok(changesStart >= 0 && changesEnd > changesStart && handlerStart >= 0 && handlerEnd > handlerStart)
+
+  let click
+  const marked = new Map()
+  const state = vm.createContext({
+    $(selector) {
+      if (selector === '#form-item-attachments') {
+        return { on(event, target, handler) { click = handler } }
+      }
+      return { data: () => selector.id, id: selector.id }
+    },
+    itemFormSaving: false,
+    requestRunning: false,
+    userDidAChange: false,
+    userUploadedFile: false,
+    renderItemAttachmentRemoval(button, removing) { marked.set(button.id, removing) },
+    refreshItemFormAttachmentCount() {},
+    refreshItemFormUnsavedBadge() {}
+  })
+  vm.runInContext(
+    'const attachmentsMarkedForRemoval = new Set();\n'
+    + source.slice(changesStart, changesEnd) + source.slice(handlerStart, handlerEnd),
+    state
+  )
+
+  click.call({ id: 21 })
+  assert.equal(state.itemFormHasUnsavedChanges(), true)
+  assert.deepEqual(Array.from(vm.runInContext('attachmentsMarkedForRemoval', state)), [21])
+  assert.equal(marked.get(21), true)
+
+  state.itemFormSaving = true
+  click.call({ id: 22 })
+  assert.equal(marked.has(22), false)
+  state.itemFormSaving = false
+  click.call({ id: 22 })
+  click.call({ id: 21 })
+  assert.deepEqual(Array.from(vm.runInContext('attachmentsMarkedForRemoval', state)), [22])
+  assert.equal(state.itemFormHasUnsavedChanges(), true)
+  click.call({ id: 22 })
+  assert.equal(state.itemFormHasUnsavedChanges(), false)
+  assert.equal(marked.get(21), false)
+  assert.equal(marked.get(22), false)
 })
